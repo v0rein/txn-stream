@@ -1,0 +1,9 @@
+# runtime data: Iceberg tables, Spark checkpoints, DuckDB marts
+warehouse/
+*.duckdb
+# dbt artifacts
+dbt/target/
+dbt/logs/
+dbt/.user.yml
+__pycache__/
+.env

@@ -1,0 +1,9 @@
+version: 2
+models:
+  - name: stg_txn
+    columns:
+      - {name: txn_id, tests: [unique, not_null]}
+      - {name: amount, tests: [not_null]}
+  - name: fct_anomalies
+    columns:
+      - {name: txn_id, tests: [unique, not_null]}

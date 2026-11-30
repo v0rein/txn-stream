@@ -1,0 +1,7 @@
+txn_stream:
+  target: dev
+  outputs:
+    dev:
+      type: duckdb
+      path: ../warehouse/analytics.duckdb
+      extensions: [iceberg]

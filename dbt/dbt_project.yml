@@ -1,0 +1,7 @@
+name: txn_stream
+version: "1.0"
+profile: txn_stream
+model-paths: [models]
+models:
+  txn_stream:
+    +materialized: table

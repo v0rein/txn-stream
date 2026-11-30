@@ -1,0 +1,8 @@
+version: 2
+sources:
+  - name: bronze
+    tables:
+      - name: txn
+        meta:
+          # ponytail: iceberg_scan on hadoop catalog path; swap for REST catalog when moving to cloud
+          external_location: "iceberg_scan('../warehouse/bronze/txn', allow_moved_paths=true)"
