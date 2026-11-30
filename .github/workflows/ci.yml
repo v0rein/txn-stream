@@ -1,0 +1,17 @@
+name: ci
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4  # major-version tag pin
+      - uses: actions/setup-python@v5  # major-version tag pin
+        with:
+          python-version: "3.11"
+      - run: pip install -r producer/requirements.txt dbt-duckdb==1.11.1 duckdb==2.0.1
+      - run: python tests/test_producer.py
+      - run: dbt parse --profiles-dir .
+        working-directory: dbt
+      - run: python tests/test_dbt_models.py

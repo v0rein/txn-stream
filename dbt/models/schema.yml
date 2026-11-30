@@ -4,6 +4,30 @@ models:
     columns:
       - {name: txn_id, tests: [unique, not_null]}
       - {name: amount, tests: [not_null]}
+      - name: type
+        tests:
+          - accepted_values: {arguments: {values: [DEBIT, CREDIT, TRANSFER]}}
+      - name: channel
+        tests:
+          - accepted_values: {arguments: {values: [ATM, MOBILE, POS, WEB]}}
+  - name: quarantine_txn
+    columns:
+      - name: reason
+        tests:
+          - not_null
+          - accepted_values: {arguments: {values: [non_positive_amount, superseded_duplicate]}}
+  - name: fct_txn_minutely
+    columns:
+      - {name: minute, tests: [not_null]}
+      - name: channel
+        tests:
+          - not_null
+          - accepted_values: {arguments: {values: [ATM, MOBILE, POS, WEB]}}
   - name: fct_anomalies
     columns:
-      - {name: txn_id, tests: [unique, not_null]}
+      - name: txn_id
+        tests:
+          - unique
+          - not_null
+          - relationships: {arguments: {to: "ref('stg_txn')", field: txn_id}}
+      - {name: zscore, tests: [not_null]}
