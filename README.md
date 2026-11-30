@@ -1,16 +1,90 @@
 # txn-stream
-Real-time synthetic bank transactions: Producer -> Redpanda (Kafka) -> Spark Structured Streaming -> Iceberg (bronze) -> dbt-duckdb (silver/gold, anomaly mart) -> Airflow schedule.
+
+Real-time synthetic bank transactions, end to end on one laptop: Kafka-compatible ingest, Spark Structured Streaming into an Iceberg bronze table, dbt marts with data quality tests and a quarantine, scheduled by Airflow.
+
+```mermaid
+flowchart LR
+  P[producer.py<br/>synthetic txn, 5% anomalies] -->|topic txn| R[(Redpanda)]
+  R --> S[Spark Structured Streaming<br/>watermark + dedup]
+  S -->|10 s micro-batch| B[(Iceberg bronze.txn<br/>hadoop catalog)]
+  B --> D[dbt-duckdb]
+  D --> STG[stg_txn]
+  D --> Q[quarantine_txn]
+  STG --> M[fct_txn_minutely]
+  STG --> A[fct_anomalies]
+  AF[Airflow, every 5 min] -.->|dbt build| D
+```
+
+Everything runs locally in Docker. No cloud account is needed; see [Moving to the cloud](#moving-to-the-cloud) for what would change.
 
 ## Run
+
+Needs Docker and conda. From the repo root:
+
     docker compose up -d redpanda
     docker exec txn-stream-redpanda-1 rpk topic create txn -p 3
-    conda create -n txn-stream python=3.11 && conda install -n txn-stream -c conda-forge pip python-confluent-kafka
-    python producer/producer.py 20           # events/sec
-    docker compose --profile spark up -d spark
-    cd dbt && dbt build --profiles-dir .     # PYTHONIOENCODING=utf-8 on Windows
-    docker compose --profile airflow up -d airflow   # UI :8080, DAG dbt_txn every 5 min
+    conda create -n txn-stream python=3.11 && conda install -n txn-stream -c conda-forge pip
+    pip install -r producer/requirements.txt dbt-duckdb==1.11.1
+    python producer/producer.py 20                       # events/sec; Ctrl+C flushes and exits
+    docker compose --profile spark up -d spark           # Kafka -> Iceberg, continuous
+    cd dbt && dbt build --profiles-dir .                 # set PYTHONIOENCODING=utf-8 on Windows
+    docker compose --profile airflow up -d airflow       # UI on :8080, DAG dbt_txn every 5 min
+
+## Test
+
+No broker, Spark or Docker needed. CI (`.github/workflows/ci.yml`) runs the same three commands.
+
+    python tests/test_producer.py      # event schema, allowed values, uuid4, determinism, anomaly rate
+    cd dbt && dbt parse --profiles-dir . && cd ..
+    python tests/test_dbt_models.py    # dbt build on a Parquet fixture, then asserts on the marts
+
+`test_dbt_models.py` points the bronze source at a generated fixture (`scripts/make_fixture.py`) through the dbt var `bronze_location`, builds into a temporary DuckDB file, and checks dedup, quarantine and anomaly behaviour, plus all 14 schema tests. The CI workflow has not run on GitHub yet; the repository is not published.
 
 ## Design
-- Dedup on `txn_id` (watermark in Spark, `distinct on` in dbt) -> replay-safe.
-- Anomaly = per-account z-score > 3 (`fct_anomalies`).
-- Skipped: DLQ topic, schema registry, REST Iceberg catalog.
+
+| Concern | How | Why |
+|---|---|---|
+| Replay safety | Spark `dropDuplicates(txn_id)` under a 10 min watermark, then `stg_txn` keeps the latest delivery per `txn_id`. | Kafka is at-least-once; Spark state only covers the watermark, so dbt is the final dedup. |
+| Rejected rows | `quarantine_txn` holds every bronze row `stg_txn` drops, with a `reason` (`non_positive_amount`, `superseded_duplicate`). | Rejects are countable instead of silently gone. `stg_txn` + `quarantine_txn` = bronze, tested. |
+| Anomaly rule | Per-account z-score > 3, only for accounts with at least 30 transactions. | Max possible z is (n-1)/sqrt(n), which cannot reach 3 below n = 11. Without the guard, thin accounts are never flagged and the mart's tests pass vacuously. |
+| Testability | Producer event building is a pure `make_event(rng)`; the dbt source location is a var. | Tests run in seconds with no infrastructure. |
+
+## Measured
+
+One local run on 2026-11-29 (Windows 11, 16 GB, Docker Desktop), about 7 hours of event time at ~5 events/s average:
+
+| Metric | Value |
+|---|---|
+| Events in `stg_txn` | 137,371 across 200 accounts |
+| Ingest lag (`ingested_at - ts`), median / p95 | 5.0 s / 9.6 s, bounded by the 10 s trigger |
+| Iceberg bronze files | 87,283 Parquet data files (avg ~1.6 rows each), 2,083 metadata files, no compaction |
+| `fct_anomalies` rows | 1,931 (1.4%), all 200 accounts past the 30-row guard (~690 rows each) |
+| `quarantine_txn` rows | 0: the producer never emits a non-positive amount and Spark's dedup caught every replay. The fixture test is what proves the quarantine path. |
+| `dbt build` on that bronze (host, not the Airflow container) | 9 min 10 s, PASS=18. The two models that scan bronze took 248 s and 281 s; everything downstream took under 1 s. |
+
+**The build is slower than its schedule.** The DAG fires every 5 minutes with `max_active_runs=1`, so on this bronze table runs queue up and marts lag by at least 9 minutes. The cause is the small-file count, not the data volume: 137k rows is tiny. Compaction is the fix (below).
+
+## Skipped, and when to add it
+
+| Skipped | Add it when |
+|---|---|
+| Dead-letter topic for unparseable events | Producers you do not control. Today Spark drops rows with null `txn_id` or `amount` (`spark/stream.py`). |
+| Schema registry | More than one producer or schema evolution. |
+| Iceberg compaction (`rewrite_data_files`, `expire_snapshots`) | First thing to add. 10 s micro-batches wrote ~87k small files in 7 hours, which is why `dbt build` outruns its 5 min schedule. |
+| Rolling anomaly baseline | Spending drifts over time. The z-score is over the whole table, not a window. |
+| Incremental dbt models | Compaction alone no longer keeps `dbt build` under 5 minutes. Today every run rescans all of bronze. |
+| Dashboard | Someone other than the author reads the marts. |
+
+## Moving to the cloud
+
+The pipeline logic does not change; the plumbing does.
+
+- **Kafka**: point `bootstrap.servers` at MSK or Confluent Cloud, add SASL/TLS config.
+- **Iceberg catalog**: the hadoop catalog on a local path becomes Glue or a REST catalog on S3. Change `spark.sql.catalog.lake.*` in `spark/stream.py` and the `bronze_location` var (marked `ponytail:` in `dbt/models/sources.yml`).
+- **Spark**: local mode becomes EMR, Dataproc or Databricks; checkpoint moves to object storage.
+- **dbt**: DuckDB reading Iceberg directly works for one reader. Several readers or a BI tool mean Snowflake, Athena or Trino with the matching dbt adapter.
+- **Airflow**: MWAA or Cloud Composer; the DAG is a single `dbt build`.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
