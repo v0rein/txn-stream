@@ -39,7 +39,9 @@ No broker, Spark or Docker needed. CI (`.github/workflows/ci.yml`) runs the same
     cd dbt && dbt parse --profiles-dir . && cd ..
     python tests/test_dbt_models.py    # dbt build on a Parquet fixture, then asserts on the marts
 
-`test_dbt_models.py` points the bronze source at a generated fixture (`scripts/make_fixture.py`) through the dbt var `bronze_location`, builds into a temporary DuckDB file, and checks dedup, quarantine and anomaly behaviour, plus all 14 schema tests. The CI workflow has not run on GitHub yet; the repository is not published.
+`test_dbt_models.py` points the bronze source at a generated fixture (`scripts/make_fixture.py`) through the dbt var `bronze_location`, builds into a temporary DuckDB file, and checks dedup, quarantine and anomaly behaviour, plus all 14 schema tests.
+
+[![ci](https://github.com/v0rein/txn-stream/actions/workflows/ci.yml/badge.svg)](https://github.com/v0rein/txn-stream/actions/workflows/ci.yml)
 
 ## Design
 
