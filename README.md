@@ -28,6 +28,7 @@ Needs Docker and conda. From the repo root:
     python producer/producer.py 20                       # events/sec; Ctrl+C flushes and exits
     docker compose --profile spark up -d spark           # Kafka -> Iceberg, continuous
     cd dbt && dbt build --profiles-dir .                 # set PYTHONIOENCODING=utf-8 on Windows
+    docker compose --profile compact run --rm compact    # Iceberg maintenance; stop the spark service first
     docker compose --profile airflow up -d airflow       # UI on :8080, DAG dbt_txn every 5 min
 
 ## Test
@@ -57,12 +58,15 @@ One local run on 2026-11-29 (Windows 11, 16 GB, Docker Desktop), about 7 hours o
 |---|---|
 | Events in `stg_txn` | 137,371 across 200 accounts |
 | Ingest lag (`ingested_at - ts`), median / p95 | 5.0 s / 9.6 s, bounded by the 10 s trigger |
-| Iceberg bronze files | 87,283 Parquet data files (avg ~1.6 rows each), 2,083 metadata files, no compaction |
+| Iceberg bronze files, before compaction | 87,283 Parquet data files (avg ~1.6 rows each), 694 snapshots, 694 manifests, 2,083 metadata files |
+| Iceberg bronze files, after compaction | 2 Parquet data files (72 MB on disk), 1 snapshot, 1 manifest, 701 metadata files (698 `metadata.json`, which Iceberg does not expire here). Row count identical, 137,371. |
 | `fct_anomalies` rows | 1,931 (1.4%), all 200 accounts past the 30-row guard (~690 rows each) |
 | `quarantine_txn` rows | 0: the producer never emits a non-positive amount and Spark's dedup caught every replay. The fixture test is what proves the quarantine path. |
-| `dbt build` on that bronze (host, not the Airflow container) | 9 min 10 s, PASS=18. The two models that scan bronze took 248 s and 281 s; everything downstream took under 1 s. |
+| `dbt build`, before compaction (host, not the Airflow container) | 9 min 10 s, PASS=18. The two models that scan bronze took 248 s and 281 s; everything downstream took under 1 s. |
+| `dbt build`, after compaction | 11 s wall (3.35 s inside dbt), PASS=18. `stg_txn` 0.34 s, `quarantine_txn` 0.31 s. Mart row counts unchanged (`stg_txn` 137,371, `fct_anomalies` 1,931, `quarantine_txn` 0). |
+| Compaction run (`spark/compact.py`, Docker, stream stopped) | About 61 min, almost all of it in `rewrite_data_files`, which rewrote 87,283 files (196 MB) into 2. The other three procedures took seconds. |
 
-**The build is slower than its schedule.** The DAG fires every 5 minutes with `max_active_runs=1`, so on this bronze table runs queue up and marts lag by at least 9 minutes. The cause is the small-file count, not the data volume: 137k rows is tiny. Compaction is the fix (below).
+**After compaction the build fits its schedule, but only until the files pile up again.** 11 s against a 5 min DAG interval, down from 9 min 10 s. The cause was the small-file count, not data volume. The stream still commits every 10 s, so the table regrows at about 12,000 files per hour, and compaction itself took an hour on 87k files. Compaction is manual today; the cost grows with the backlog, so run it often.
 
 ## Skipped, and when to add it
 
@@ -70,9 +74,9 @@ One local run on 2026-11-29 (Windows 11, 16 GB, Docker Desktop), about 7 hours o
 |---|---|
 | Dead-letter topic for unparseable events | Producers you do not control. Today Spark drops rows with null `txn_id` or `amount` (`spark/stream.py`). |
 | Schema registry | More than one producer or schema evolution. |
-| Iceberg compaction (`rewrite_data_files`, `expire_snapshots`) | First thing to add. 10 s micro-batches wrote ~87k small files in 7 hours, which is why `dbt build` outruns its 5 min schedule. |
+| Scheduled compaction | `spark/compact.py` runs by hand and needs the stream stopped (`remove_orphan_files` can race a live writer). Add a DAG task or cron that pauses the stream, compacts, and resumes, or a longer trigger interval, once the stream runs unattended. |
 | Rolling anomaly baseline | Spending drifts over time. The z-score is over the whole table, not a window. |
-| Incremental dbt models | Compaction alone no longer keeps `dbt build` under 5 minutes. Today every run rescans all of bronze. |
+| Incremental dbt models | Compaction alone no longer keeps `dbt build` under 5 minutes. Every run rescans all of bronze, so the 11 s above grows with total history, not with new rows. |
 | Dashboard | Someone other than the author reads the marts. |
 
 ## Moving to the cloud

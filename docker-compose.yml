@@ -16,6 +16,16 @@ services:
       --packages org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.3,org.apache.iceberg:iceberg-spark-runtime-3.5_2.12:1.6.1
       /app/stream.py
     profiles: [spark]
+  compact:
+    image: apache/spark:3.5.3
+    user: root
+    working_dir: /app
+    volumes: ["./spark:/app", "./warehouse:/warehouse", "ivy:/root/.ivy2"]
+    command: >
+      /opt/spark/bin/spark-submit
+      --packages org.apache.iceberg:iceberg-spark-runtime-3.5_2.12:1.6.1
+      /app/compact.py
+    profiles: [compact]
   airflow:
     image: apache/airflow:2.10.3
     command: standalone
