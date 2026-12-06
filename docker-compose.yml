@@ -35,4 +35,24 @@ services:
       AIRFLOW__CORE__LOAD_EXAMPLES: "false"
     volumes: ["./airflow/dags:/opt/airflow/dags", "./dbt:/opt/airflow/dbt", "./warehouse:/opt/airflow/warehouse"]
     profiles: [airflow]
-volumes: {ivy: {}}
+  clickhouse:
+    image: clickhouse/clickhouse-server:26.11.11
+    depends_on: [redpanda]
+    ports: ["8123:8123"]
+    environment:
+      CLICKHOUSE_SKIP_USER_SETUP: "1"  # ponytail: passwordless default user, local only; set CLICKHOUSE_PASSWORD before exposing
+    volumes: ["./clickhouse/init.sql:/docker-entrypoint-initdb.d/init.sql:ro", "chdata:/var/lib/clickhouse"]
+    mem_limit: 2g
+    profiles: [realtime]
+  grafana:
+    image: grafana/grafana:13.3.2
+    depends_on: [clickhouse]
+    ports: ["3000:3000"]
+    environment:
+      GF_PLUGINS_PREINSTALL_SYNC: grafana-clickhouse-datasource@4.25.0
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+    volumes: ["./grafana/provisioning:/etc/grafana/provisioning:ro", "./grafana/dashboards:/var/lib/grafana/dashboards:ro"]
+    mem_limit: 512m
+    profiles: [realtime]
+volumes: {ivy: {}, chdata: {}}
